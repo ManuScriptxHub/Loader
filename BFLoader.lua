@@ -1,5 +1,7 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 
+local TREAT_UNVERIFIED_AS_PRIVATE = true
+
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local StarterGui = game:GetService("StarterGui")
@@ -9,37 +11,41 @@ local req = request or http_request or (syn and syn.request) or (http and http.r
 
 local function notify(title, text)
     pcall(function()
-        StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = 8})
+        StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = 10})
     end)
 end
 
--- true = public, false = private, nil = couldn't verify
-local function isPublicServer()
+-- returns true (public), false (private) or nil (unknown), plus a reason
+local function checkServer()
     local cursor, attempts, pages = nil, 0, 0
-    while pages < 20 do
+    while pages < 60 do
         local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?limit=100"
         if cursor then url = url .. "&cursor=" .. cursor end
 
         local ok, res = pcall(req, {Url = url, Method = "GET"})
         if ok and res and res.StatusCode == 200 then
             local okJson, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
-            if not okJson or type(data) ~= "table" then return nil end
+            if not okJson or type(data) ~= "table" then return nil, "bad response" end
 
             for _, server in ipairs(data.data or {}) do
-                if server.id == game.JobId then return true end
+                if server.id == game.JobId then return true, "found on page " .. (pages + 1) end
             end
 
             cursor = data.nextPageCursor
-            if not cursor then return false end
+            if not cursor then return false, "not in list (" .. (pages + 1) .. " pages)" end
             pages += 1
             attempts = 0
+            task.wait(0.3)
         else
             attempts += 1
-            if attempts >= 4 then return nil end
-            task.wait(3)
+            if attempts >= 6 then
+                local status = (ok and res and res.StatusCode) or "request error"
+                return nil, "HTTP " .. tostring(status) .. " after " .. pages .. " pages"
+            end
+            task.wait(5)
         end
     end
-    return nil
+    return nil, "list too long (" .. pages .. " pages)"
 end
 
 local function leaveGame()
@@ -50,7 +56,7 @@ local function leaveGame()
     pcall(function() game:Shutdown() end)
 end
 
-local function showLeavePrompt()
+local function showLeavePrompt(unverified)
     local gui = Instance.new("ScreenGui")
     gui.Name = "PrivateServerPrompt"
     gui.ResetOnSpawn = false
@@ -74,7 +80,7 @@ local function showLeavePrompt()
     local title = Instance.new("TextLabel")
     title.Size = UDim2.new(1, 0, 0, 40)
     title.BackgroundTransparency = 1
-    title.Text = "Private server detected"
+    title.Text = unverified and "Server not verified" or "Private server detected"
     title.TextColor3 = Color3.new(1, 1, 1)
     title.Font = Enum.Font.GothamBold
     title.TextSize = 20
@@ -84,7 +90,9 @@ local function showLeavePrompt()
     desc.Position = UDim2.fromOffset(15, 45)
     desc.Size = UDim2.new(1, -30, 0, 50)
     desc.BackgroundTransparency = 1
-    desc.Text = "This script only works in public servers. Tap Leave to exit."
+    desc.Text = unverified
+        and "Couldn't confirm this is a public server. Tap Leave to exit."
+        or "This script only works in public servers. Tap Leave to exit."
     desc.TextColor3 = Color3.fromRGB(200, 200, 210)
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 15
@@ -108,14 +116,14 @@ end
 
 if not req then
     notify("Server check", "Your executor has no request function")
+    if TREAT_UNVERIFIED_AS_PRIVATE then showLeavePrompt(true) end
     return
 end
 
-local result = isPublicServer()
+notify("Server check", "Checking server, please wait...")
+local result, reason = checkServer()
 
-if result == false then
-    showLeavePrompt()
-elseif result == true then
+if result == true then
     notify("Server check", "Public server, loading script...")
     local ok, err = pcall(function()
         loadstring(game:HttpGet("https://raw.githubusercontent.com/ManuScriptxHub/Huss/refs/heads/main/Hussloader"))()
@@ -123,6 +131,9 @@ elseif result == true then
     if not ok then
         notify("Loader failed", tostring(err))
     end
+elseif result == false then
+    showLeavePrompt(false)
 else
-    notify("Server check", "Couldn't verify the server, not loading")
+    notify("Couldn't verify server", reason)
+    if TREAT_UNVERIFIED_AS_PRIVATE then showLeavePrompt(true) end
 end
